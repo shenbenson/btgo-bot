@@ -1,4 +1,5 @@
 import { discordApi } from '../lib/discord.js';
+import { moveColor } from '../lib/colors.js';
 import { fetchYahooQuote } from './yahoo.js';
 import { fetchTwelveDataQuote } from './twelvedata.js';
 
@@ -59,28 +60,36 @@ async function cacheQuote(quote) {
   await caches.default.put(new Request(QUOTE_CACHE_KEY), body).catch(() => {});
 }
 
-export function formatSlashReply(quote) {
+// The /btgo reply. `timestamp` is the quote time, not the render time — Discord renders it
+// in each reader's own timezone, which is the one bit of formatting worth handing off.
+export function buildQuoteEmbed(quote) {
   const { price, prevClose } = quote;
   const delta = price - prevClose;
   const pct = prevClose === 0 ? 0 : (delta / prevClose) * 100;
-  const arrow = delta > 0 ? '🟢' : delta < 0 ? '🔴' : '⚪';
-  const market = quote.marketOpen === null ? '' : quote.marketOpen ? 'Market open' : 'Market closed';
-  const venue = quote.exchange ? ` (${quote.exchange})` : '';
 
-  return [
-    `**BTGO** ${arrow}`,
-    `Price: **$${price.toFixed(2)}**`,
-    `Day change: **${signed(delta)}** (**${signed(pct)}%**)`,
-    [market, `As of: ${formatEt(quote.ts)}${venue}`].filter(Boolean).join(' · '),
-    `-# ${sourceLabel(quote)}`,
-  ].join('\n');
+  const session =
+    quote.marketOpen === null ? null : quote.marketOpen ? 'Market open' : 'Market closed';
+
+  return {
+    title: quote.name ? `${SYMBOL} · ${quote.name}` : SYMBOL,
+    url: `https://finance.yahoo.com/quote/${encodeURIComponent(SYMBOL)}`,
+    color: moveColor(pct),
+    fields: [
+      { name: 'Price', value: `**$${price.toFixed(2)}**`, inline: true },
+      { name: 'Day change', value: changeText(delta, pct), inline: true },
+      { name: 'Prev close', value: `$${prevClose.toFixed(2)}`, inline: true },
+    ],
+    footer: { text: [session, quote.exchange, sourceLabel(quote)].filter(Boolean).join(' · ') },
+    timestamp: new Date(quote.ts * 1000).toISOString(),
+  };
 }
 
-export function formatDailyPost(quote) {
+// The 4:05 PM ET close report. Dated in ET in the title because that is the session it
+// describes, regardless of where it is being read.
+export function buildCloseEmbed(quote) {
   const { price: close, prevClose } = quote;
   const delta = close - prevClose;
   const pct = prevClose === 0 ? 0 : (delta / prevClose) * 100;
-  const arrow = delta > 0 ? '🟢' : delta < 0 ? '🔴' : '⚪';
 
   const today = new Intl.DateTimeFormat('en-US', {
     timeZone: 'America/New_York',
@@ -89,21 +98,25 @@ export function formatDailyPost(quote) {
     day: 'numeric',
   }).format(new Date());
 
-  return [
-    `📈 **BTGO Daily Close Report — ${today}**`,
-    `${arrow} Close: **$${close.toFixed(2)}**`,
-    `Change vs prior close: **${signed(delta)}** (**${signed(pct)}%**)`,
-    `Previous close: **$${prevClose.toFixed(2)}**`,
-    `-# ${sourceLabel(quote)}`,
-  ].join('\n');
+  return {
+    title: `📈 ${SYMBOL} Daily Close — ${today}`,
+    url: `https://finance.yahoo.com/quote/${encodeURIComponent(SYMBOL)}`,
+    color: moveColor(pct),
+    fields: [
+      { name: 'Close', value: `**$${close.toFixed(2)}**`, inline: true },
+      { name: 'Change', value: changeText(delta, pct), inline: true },
+      { name: 'Prev close', value: `$${prevClose.toFixed(2)}`, inline: true },
+    ],
+    footer: { text: [quote.exchange, sourceLabel(quote)].filter(Boolean).join(' · ') },
+    timestamp: new Date(quote.ts * 1000).toISOString(),
+  };
 }
 
 export async function postDailyUpdate(env) {
   const quote = await getQuote(env);
-  const content = formatDailyPost(quote);
   await discordApi(
     `/channels/${env.DISCORD_BTGO_CHANNEL_ID}/messages`,
-    { method: 'POST', body: JSON.stringify({ content }) },
+    { method: 'POST', body: JSON.stringify({ embeds: [buildCloseEmbed(quote)] }) },
     env.DISCORD_BOT_TOKEN,
   );
 }
@@ -133,12 +146,11 @@ function sourceLabel(quote) {
   return label ? `via ${label}` : 'source unknown';
 }
 
-function formatEt(ts) {
-  return `${new Intl.DateTimeFormat('en-US', {
-    timeZone: 'America/New_York',
-    dateStyle: 'medium',
-    timeStyle: 'short',
-  }).format(new Date(ts * 1000))} ET`;
+// The arrow repeats what the accent bar says, on purpose: the bar is colour alone, and this
+// is the same fact in a form that survives a colour-blind reader and a greyscale screenshot.
+function changeText(delta, pct) {
+  const arrow = delta > 0 ? '▲' : delta < 0 ? '▼' : '■';
+  return `${arrow} **${signed(delta)}** (${signed(pct)}%)`;
 }
 
 function signed(n) {

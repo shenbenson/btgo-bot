@@ -83,7 +83,14 @@ is automatically routed (via `commandMap`) and registered (via `registerAllComma
   This is why `DISCORD_LEETCODE_GUILD_ID` is needed in addition to the channel ID.
 - **Forum vs text channels.** `createChallengeThread` branches on channel `type`: forum channels (15)
   create a post + initial message in one call; text channels create a thread (type 11) then post a
-  message separately.
+  message separately. Its last argument is a Discord *message payload* (`{ embeds }`), not a string —
+  both branches pass it through whole so they cannot drift apart.
+- **Embeds and the accent bar.** All bot output is embeds, not `content`. The 4px accent stripe is
+  the only styling Discord gives us, so it carries meaning rather than branding: `lib/colors.js`
+  maps a day's percent change to green/red and a LeetCode difficulty to green/amber/red. Moves under
+  `FLAT_BAND_PCT` (0.1%) are grey — a bar that flickers on rounding noise teaches people to ignore
+  it. Colour is never the only carrier: the ▲/▼ arrow and the difficulty word always say it too.
+  Embed `timestamp` is the *quote* time, not the render time, and Discord localizes it per reader.
 - **`discordApi` helper** (`lib/discord.js`) wraps the Discord REST v10 API, injects the bot-token auth
   header, throws on non-2xx, and returns `null` for 204s. Note `registerAllCommands` calls `fetch`
   directly rather than going through this helper.
