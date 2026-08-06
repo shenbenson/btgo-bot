@@ -16,7 +16,9 @@ src/
     btgo.js                # /btgo command
     leetcode.js            # /leetcode command
   features/
-    btgo.js                # Price fetch (Twelve Data), formatters, EOD logic
+    btgo.js                # Quote fetch with fallback, formatters, EOD logic
+    yahoo.js               # Primary price feed (Yahoo Finance, no API key)
+    twelvedata.js          # Backup price feed (Twelve Data, keyed)
     leetcode.js            # LeetCode GraphQL fetch, thread creation, dedup check
   handlers/
     interactions.js        # Discord interaction router

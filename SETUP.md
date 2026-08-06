@@ -5,7 +5,9 @@
 - [Cloudflare](https://cloudflare.com) account
 - [Wrangler CLI](https://developers.cloudflare.com/workers/wrangler/) (`npm install`)
 - Discord application with a bot user ([Developer Portal](https://discord.com/developers/applications))
-- [Twelve Data](https://twelvedata.com) API key
+- [Twelve Data](https://twelvedata.com) API key — the backup price feed. Prices come from Yahoo
+  Finance, which needs no key; Twelve Data only serves requests Yahoo could not answer. Skipping it
+  means a Yahoo outage takes `/btgo` down with it.
 
 ## 1. Set secrets
 
@@ -16,7 +18,7 @@ npx wrangler secret put DISCORD_BOT_TOKEN
 npx wrangler secret put DISCORD_BTGO_CHANNEL_ID        # channel for EOD price posts
 npx wrangler secret put DISCORD_LEETCODE_CHANNEL_ID    # channel for LeetCode threads
 npx wrangler secret put DISCORD_LEETCODE_GUILD_ID      # server that owns the above channel
-npx wrangler secret put TWELVE_DATA_API_KEY
+npx wrangler secret put TWELVE_DATA_API_KEY           # backup price feed (Yahoo is primary)
 npx wrangler secret put REGISTER_KEY                   # password for /admin/register
 ```
 
@@ -48,5 +50,5 @@ In the Discord Developer Portal → your app → **General Information**, set **
 | `DISCORD_BTGO_CHANNEL_ID` | Channel ID for daily BTGO price posts |
 | `DISCORD_LEETCODE_CHANNEL_ID` | Channel ID for LeetCode daily threads |
 | `DISCORD_LEETCODE_GUILD_ID` | Server ID that owns the LeetCode channel |
-| `TWELVE_DATA_API_KEY` | [Twelve Data](https://twelvedata.com) API key |
+| `TWELVE_DATA_API_KEY` | [Twelve Data](https://twelvedata.com) API key — backup feed behind Yahoo Finance |
 | `REGISTER_KEY` | Secret key to protect the `/admin/register` endpoint |

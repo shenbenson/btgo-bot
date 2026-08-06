@@ -1,61 +1,85 @@
 import { discordApi } from '../lib/discord.js';
+import { fetchYahooQuote } from './yahoo.js';
+import { fetchTwelveDataQuote } from './twelvedata.js';
 
 const SYMBOL = 'BTGO';
 
+const QUOTE_CACHE_KEY = `https://cache.internal/quote/${SYMBOL}`;
+const QUOTE_TTL_SECONDS = 30;
+
+const SOURCE_LABELS = {
+  yahoo: 'Yahoo Finance',
+  twelvedata: 'Twelve Data',
+};
+
+// The latest quote: Yahoo first, Twelve Data for whatever Yahoo did not answer.
+//
+// The 30s cache sits above both feeds rather than inside either, so a burst of /btgo calls
+// costs one upstream request no matter which feed served it — and a cached Yahoo quote does
+// not send the next caller to the metered backup.
 export async function getQuote(env) {
-  const cache = caches.default;
-  const cacheKey = new Request(`https://cache.internal/quote/${SYMBOL}`);
+  const cached = await readCachedQuote();
+  if (cached) return cached;
 
-  const cached = await cache.match(cacheKey);
-  if (cached) return cached.json();
-
-  const res = await fetch(
-    `https://api.twelvedata.com/quote?symbol=${encodeURIComponent(SYMBOL)}&apikey=${encodeURIComponent(env.TWELVE_DATA_API_KEY)}`,
-    { headers: { Accept: 'application/json' } },
-  );
-
-  if (!res.ok) throw new Error(`Twelve Data request failed: ${res.status}`);
-
-  const data = await res.json();
-  if (data.code || !data.close || !data.previous_close) {
-    throw new Error(data.message || 'Malformed quote response');
+  let quote = null;
+  try {
+    quote = await fetchYahooQuote(SYMBOL);
+  } catch (err) {
+    // The primary is an unofficial endpoint, so an unhandled throw is a live possibility
+    // and must not become an outage — it falls through to the backup like any other miss.
+    console.error('yahoo quote threw:', err);
   }
 
-  const cacheable = new Response(JSON.stringify(data), {
+  if (!quote) {
+    console.log('yahoo had no quote for', SYMBOL, '— falling back to Twelve Data');
+    quote = await fetchTwelveDataQuote(SYMBOL, env);
+  }
+
+  await cacheQuote(quote);
+  return quote;
+}
+
+async function readCachedQuote() {
+  const hit = await caches.default.match(new Request(QUOTE_CACHE_KEY));
+  if (!hit) return null;
+  try {
+    return await hit.json();
+  } catch {
+    return null;
+  }
+}
+
+async function cacheQuote(quote) {
+  const body = new Response(JSON.stringify(quote), {
     headers: {
       'Content-Type': 'application/json',
-      'Cache-Control': 'public, max-age=30',
+      'Cache-Control': `public, max-age=${QUOTE_TTL_SECONDS}`,
     },
   });
-  cache.put(cacheKey, cacheable.clone()).catch(() => {});
-
-  return data;
+  await caches.default.put(new Request(QUOTE_CACHE_KEY), body).catch(() => {});
 }
 
 export function formatSlashReply(quote) {
-  const price = Number(quote.close);
-  const prev = Number(quote.previous_close);
-  const delta = price - prev;
-  const pct = prev === 0 ? 0 : (delta / prev) * 100;
+  const { price, prevClose } = quote;
+  const delta = price - prevClose;
+  const pct = prevClose === 0 ? 0 : (delta / prevClose) * 100;
   const arrow = delta > 0 ? '🟢' : delta < 0 ? '🔴' : '⚪';
-  const market = quote.is_market_open ? 'Market open' : 'Market closed';
-  const asOf = quote.datetime
-    ? `\nAs of: ${quote.datetime}${quote.exchange ? ` (${quote.exchange})` : ''}`
-    : '';
+  const market = quote.marketOpen === null ? '' : quote.marketOpen ? 'Market open' : 'Market closed';
+  const venue = quote.exchange ? ` (${quote.exchange})` : '';
 
   return [
     `**BTGO** ${arrow}`,
     `Price: **$${price.toFixed(2)}**`,
     `Day change: **${signed(delta)}** (**${signed(pct)}%**)`,
-    `${market}${asOf}`,
+    [market, `As of: ${formatEt(quote.ts)}${venue}`].filter(Boolean).join(' · '),
+    `-# ${sourceLabel(quote)}`,
   ].join('\n');
 }
 
 export function formatDailyPost(quote) {
-  const close = Number(quote.close);
-  const prev = Number(quote.previous_close);
-  const delta = close - prev;
-  const pct = prev === 0 ? 0 : (delta / prev) * 100;
+  const { price: close, prevClose } = quote;
+  const delta = close - prevClose;
+  const pct = prevClose === 0 ? 0 : (delta / prevClose) * 100;
   const arrow = delta > 0 ? '🟢' : delta < 0 ? '🔴' : '⚪';
 
   const today = new Intl.DateTimeFormat('en-US', {
@@ -69,7 +93,8 @@ export function formatDailyPost(quote) {
     `📈 **BTGO Daily Close Report — ${today}**`,
     `${arrow} Close: **$${close.toFixed(2)}**`,
     `Change vs prior close: **${signed(delta)}** (**${signed(pct)}%**)`,
-    `Previous close: **$${prev.toFixed(2)}**`,
+    `Previous close: **$${prevClose.toFixed(2)}**`,
+    `-# ${sourceLabel(quote)}`,
   ].join('\n');
 }
 
@@ -83,7 +108,7 @@ export async function postDailyUpdate(env) {
   );
 }
 
-// Returns true only at 4:00 PM New York time on weekdays.
+// Returns true only at 4:05 PM New York time on weekdays.
 export function shouldRunEod(date) {
   const parts = new Intl.DateTimeFormat('en-US', {
     timeZone: 'America/New_York',
@@ -99,6 +124,21 @@ export function shouldRunEod(date) {
     get('hour') === '16' &&
     get('minute') === '05'
   );
+}
+
+// Which feed served the price. Worth showing: the two disagree on freshness and on how much
+// detail they carry, so "why does this look different today" has a visible answer.
+function sourceLabel(quote) {
+  const label = SOURCE_LABELS[quote.source];
+  return label ? `via ${label}` : 'source unknown';
+}
+
+function formatEt(ts) {
+  return `${new Intl.DateTimeFormat('en-US', {
+    timeZone: 'America/New_York',
+    dateStyle: 'medium',
+    timeStyle: 'short',
+  }).format(new Date(ts * 1000))} ET`;
 }
 
 function signed(n) {

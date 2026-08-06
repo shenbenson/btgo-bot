@@ -63,8 +63,21 @@ is automatically routed (via `commandMap`) and registered (via `registerAllComma
 - **Discord's 3-second rule.** `handle()` runs synchronously within the interaction response, so any
   work it does must finish in ~3s or Discord shows a failure. For cron work, `scheduled.js` uses
   `ctx.waitUntil(Promise.all(tasks))` so posts continue after the handler returns.
-- **Quote caching.** `getQuote` caches Twelve Data responses in Cloudflare's `caches.default` for 30s
-  to stay under API rate limits.
+- **Two-tier price feed.** `getQuote` (`features/btgo.js`) tries Yahoo Finance first
+  (`features/yahoo.js`, no API key) and falls back to Twelve Data (`features/twelvedata.js`, keyed)
+  when Yahoo returns nothing. The primary never throws — a failure returns `null` so the backup
+  gets its turn; the backup does throw, because by then there is nothing left to fall back to.
+  Both return the same normalized quote shape (`price`, `prevClose`, `ts`, `exchange`,
+  `marketOpen`, `name`, `source`), and the formatters print `source` so a fallback is visible.
+- **Yahoo's crumb handshake.** `/v7/finance/quote` needs a session cookie plus a matching `crumb`
+  token — two extra requests, so the pair is cached in `caches.default` for 6h. A 401/403 means the
+  pair went stale: re-handshake once, retry once, then give up to the backup. There is deliberately
+  no retry on other failures (Workers egress from shared IPs; retrying into a 429 makes it worse),
+  and every Yahoo request is bounded by `REQUEST_TIMEOUT_MS` to leave room inside Discord's 3s
+  window for the fallback.
+- **Quote caching.** `getQuote` caches the normalized quote in `caches.default` for 30s, above both
+  feeds — so a burst of `/btgo` calls costs one upstream request, and a cached Yahoo quote does not
+  send the next caller to the metered backup.
 - **LeetCode dedup.** `threadExistsForDate` lists the guild's active threads and matches by date in the
   thread name to avoid double-posting (the manual command and the cron can both run on the same day).
   This is why `DISCORD_LEETCODE_GUILD_ID` is needed in addition to the channel ID.
