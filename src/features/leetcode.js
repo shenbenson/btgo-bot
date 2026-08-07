@@ -1,4 +1,5 @@
 import { discordApi } from '../lib/discord.js';
+import { difficultyColor } from '../lib/colors.js';
 
 const GRAPHQL_URL = 'https://leetcode.com/graphql';
 
@@ -43,27 +44,57 @@ export function buildThreadName(challenge) {
   return base.length > 100 ? base.slice(0, 97) + '…' : base;
 }
 
-export function formatChallengePost(challenge) {
+// The accent bar carries the difficulty, so the emoji is kept alongside the word rather than
+// standing in for it — the bar is unreadable to a colour-blind reader on its own.
+export function buildChallengeEmbed(challenge) {
   const { question, link, date } = challenge;
-  const acRate = Number(question.acRate).toFixed(1);
+  // `Number(null)` is 0, which would print a real-looking 0.0% for a missing rate.
+  const acRate = question.acRate == null ? NaN : Number(question.acRate);
   const diffEmoji = { Easy: '🟢', Medium: '🟡', Hard: '🔴' }[question.difficulty] ?? '⚪';
-  const url = `https://leetcode.com${link}`;
 
-  return [
-    `## 📅 LeetCode Daily — ${date}`,
-    `**${question.frontendQuestionId}. ${question.title}**`,
-    `${diffEmoji} **${question.difficulty}** · Acceptance: **${acRate}%**`,
-    '',
-    `🔗 <${url}>`,
-  ].join('\n');
+  return {
+    author: { name: `📅 LeetCode Daily — ${date}` },
+    title: `${question.frontendQuestionId}. ${question.title}`,
+    url: `https://leetcode.com${link}`,
+    color: difficultyColor(question.difficulty),
+    fields: [
+      {
+        name: 'Difficulty',
+        value: `${diffEmoji} **${question.difficulty}**`,
+        inline: true,
+      },
+      {
+        name: 'Acceptance',
+        value: Number.isFinite(acRate) ? `**${acRate.toFixed(1)}%**` : '—',
+        inline: true,
+      },
+    ],
+    footer: { text: 'leetcode.com' },
+  };
+}
+
+// The full message payload. The embed carries the detail, but `content` is not redundant: mobile
+// push notifications and the channel-list preview render `content` and ignore embeds, so an
+// embed-only post arrives as an empty ping. The URL lives here too, where it stays copy-pasteable
+// and searchable in-channel — in angle brackets so Discord does not stack a link preview under
+// the embed.
+export function buildChallengeMessage(challenge) {
+  const { question, link, date } = challenge;
+  return {
+    content: `📅 LeetCode Daily — ${date} · ${question.frontendQuestionId}. ${question.title} (${question.difficulty})\n<https://leetcode.com${link}>`,
+    embeds: [buildChallengeEmbed(challenge)],
+  };
 }
 
 export async function postDailyChallenge(env) {
   const challenge = await getDailyChallenge();
   if (await threadExistsForDate(env, challenge.date)) return;
-  const name = buildThreadName(challenge);
-  const content = formatChallengePost(challenge);
-  await createChallengeThread(env, env.DISCORD_LEETCODE_CHANNEL_ID, name, content);
+  await createChallengeThread(
+    env,
+    env.DISCORD_LEETCODE_CHANNEL_ID,
+    buildThreadName(challenge),
+    buildChallengeMessage(challenge),
+  );
 }
 
 // Checks active threads in the channel for one already named with this date.
@@ -78,14 +109,17 @@ export async function threadExistsForDate(env, date) {
   );
 }
 
-export async function createChallengeThread(env, channelId, name, content) {
+// `message` is a Discord message payload (`{ embeds }`, `{ content }`, or both), not a
+// string — the two branches below hand it to endpoints that take the same shape in
+// different places, so passing it through whole keeps them from drifting apart.
+export async function createChallengeThread(env, channelId, name, message) {
   const channel = await discordApi(`/channels/${channelId}`, {}, env.DISCORD_BOT_TOKEN);
 
   if (channel.type === 15) {
     // Forum channel — create post with initial message in one call
     await discordApi(
       `/channels/${channelId}/threads`,
-      { method: 'POST', body: JSON.stringify({ name, message: { content } }) },
+      { method: 'POST', body: JSON.stringify({ name, message }) },
       env.DISCORD_BOT_TOKEN,
     );
   } else {
@@ -100,7 +134,7 @@ export async function createChallengeThread(env, channelId, name, content) {
     );
     await discordApi(
       `/channels/${thread.id}/messages`,
-      { method: 'POST', body: JSON.stringify({ content }) },
+      { method: 'POST', body: JSON.stringify(message) },
       env.DISCORD_BOT_TOKEN,
     );
   }

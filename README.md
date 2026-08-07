@@ -11,12 +11,15 @@ A Discord bot running on Cloudflare Workers.
 src/
   index.js                 # Worker entry point (fetch + scheduled)
   lib/discord.js           # Request verification, Discord API client, response helpers
+  lib/colors.js            # Embed accent-bar palette (gain/loss/flat, difficulty)
   commands/
     index.js               # Command registry — add new commands here
     btgo.js                # /btgo command
     leetcode.js            # /leetcode command
   features/
-    btgo.js                # Price fetch (Twelve Data), formatters, EOD logic
+    btgo.js                # Quote fetch with fallback, embed builders, EOD logic
+    yahoo.js               # Primary price feed (Yahoo Finance, no API key)
+    twelvedata.js          # Backup price feed (Twelve Data, keyed)
     leetcode.js            # LeetCode GraphQL fetch, thread creation, dedup check
   handlers/
     interactions.js        # Discord interaction router

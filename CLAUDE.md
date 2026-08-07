@@ -63,14 +63,42 @@ is automatically routed (via `commandMap`) and registered (via `registerAllComma
 - **Discord's 3-second rule.** `handle()` runs synchronously within the interaction response, so any
   work it does must finish in ~3s or Discord shows a failure. For cron work, `scheduled.js` uses
   `ctx.waitUntil(Promise.all(tasks))` so posts continue after the handler returns.
-- **Quote caching.** `getQuote` caches Twelve Data responses in Cloudflare's `caches.default` for 30s
-  to stay under API rate limits.
+- **Two-tier price feed.** `getQuote` (`features/btgo.js`) tries Yahoo Finance first
+  (`features/yahoo.js`, no API key) and falls back to Twelve Data (`features/twelvedata.js`, keyed)
+  when Yahoo returns nothing. The primary never throws — a failure returns `null` so the backup
+  gets its turn; the backup does throw, because by then there is nothing left to fall back to.
+  Both return the same normalized quote shape (`price`, `prevClose`, `ts`, `exchange`,
+  `marketOpen`, `name`, `source`), and the formatters print `source` so a fallback is visible.
+- **Yahoo's crumb handshake.** `/v7/finance/quote` needs a session cookie plus a matching `crumb`
+  token — two extra requests, so the pair is cached in `caches.default` for 6h. A 401/403 means the
+  pair went stale: re-handshake once, retry once, then give up to the backup. There is deliberately
+  no retry on other failures (Workers egress from shared IPs; retrying into a 429 makes it worse).
+  Because one quote can cost four sequential requests, a per-request timeout is not enough on its
+  own: `fetchYahooQuote` sets a `TOTAL_BUDGET_MS` deadline once and threads it through every hop,
+  each of which gets the smaller of what is left and `REQUEST_TIMEOUT_MS`. That is what keeps room
+  inside Discord's 3s window for the Twelve Data fallback.
+- **Quote caching.** `getQuote` caches the normalized quote in `caches.default` for 30s, above both
+  feeds — so a burst of `/btgo` calls costs one upstream request, and a cached Yahoo quote does not
+  send the next caller to the metered backup.
 - **LeetCode dedup.** `threadExistsForDate` lists the guild's active threads and matches by date in the
   thread name to avoid double-posting (the manual command and the cron can both run on the same day).
   This is why `DISCORD_LEETCODE_GUILD_ID` is needed in addition to the channel ID.
 - **Forum vs text channels.** `createChallengeThread` branches on channel `type`: forum channels (15)
   create a post + initial message in one call; text channels create a thread (type 11) then post a
-  message separately.
+  message separately. Its last argument is a Discord *message payload* (`{ embeds }`), not a string —
+  both branches pass it through whole so they cannot drift apart.
+- **Embeds and the accent bar.** All bot output is embeds, not `content`. The 4px accent stripe is
+  the only styling Discord gives us, so it carries meaning rather than branding: `lib/colors.js`
+  maps a day's percent change to green/red and a LeetCode difficulty to green/amber/red. Moves under
+  `FLAT_BAND_PCT` (0.1%) are grey — a bar that flickers on rounding noise teaches people to ignore
+  it. Colour is never the only carrier: the ▲/▼ arrow and the difficulty word always say it too —
+  the arrow shares the bar's flat band via `isFlatMove()` so the two cannot contradict each other.
+  Unattended channel posts (the EOD close report, the LeetCode thread) ship a plain `content` line
+  alongside the embed, because mobile push notifications and the channel-list preview render
+  `content` and ignore embeds — embed-only would arrive as an empty ping. Slash-command replies
+  skip it; the reader is already looking at them. Posting embeds needs the **Embed Links**
+  permission, which plain content did not.
+  Embed `timestamp` is the *quote* time, not the render time, and Discord localizes it per reader.
 - **`discordApi` helper** (`lib/discord.js`) wraps the Discord REST v10 API, injects the bot-token auth
   header, throws on non-2xx, and returns `null` for 204s. Note `registerAllCommands` calls `fetch`
   directly rather than going through this helper.
