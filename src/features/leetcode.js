@@ -73,12 +73,28 @@ export function buildChallengeEmbed(challenge) {
   };
 }
 
+// The full message payload. The embed carries the detail, but `content` is not redundant: mobile
+// push notifications and the channel-list preview render `content` and ignore embeds, so an
+// embed-only post arrives as an empty ping. The URL lives here too, where it stays copy-pasteable
+// and searchable in-channel — in angle brackets so Discord does not stack a link preview under
+// the embed.
+export function buildChallengeMessage(challenge) {
+  const { question, link, date } = challenge;
+  return {
+    content: `📅 LeetCode Daily — ${date} · ${question.frontendQuestionId}. ${question.title} (${question.difficulty})\n<https://leetcode.com${link}>`,
+    embeds: [buildChallengeEmbed(challenge)],
+  };
+}
+
 export async function postDailyChallenge(env) {
   const challenge = await getDailyChallenge();
   if (await threadExistsForDate(env, challenge.date)) return;
-  await createChallengeThread(env, env.DISCORD_LEETCODE_CHANNEL_ID, buildThreadName(challenge), {
-    embeds: [buildChallengeEmbed(challenge)],
-  });
+  await createChallengeThread(
+    env,
+    env.DISCORD_LEETCODE_CHANNEL_ID,
+    buildThreadName(challenge),
+    buildChallengeMessage(challenge),
+  );
 }
 
 // Checks active threads in the channel for one already named with this date.

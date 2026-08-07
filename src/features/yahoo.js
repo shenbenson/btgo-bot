@@ -24,9 +24,14 @@ const COOKIE_URLS = ['https://fc.yahoo.com/', 'https://finance.yahoo.com/'];
 const USER_AGENT =
   'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
 
-// Every request is bounded because /btgo runs inside Discord's ~3s interaction window and
-// still has to leave room for the Twelve Data fallback after a Yahoo failure.
-const REQUEST_TIMEOUT_MS = 1500;
+// A single quote can cost four sequential requests (two cookie attempts, crumb, quote), so a
+// per-request timeout alone does not bound the call — four slow hops would blow Discord's ~3s
+// interaction window on their own and leave nothing for the Twelve Data fallback. The whole of
+// fetchYahooQuote is budgeted by TOTAL_BUDGET_MS, and each hop gets the smaller of what is left
+// and REQUEST_TIMEOUT_MS. The total is sized to fit a normal cold handshake (~1s) with room to
+// spare, so it only bites when Yahoo is genuinely slow.
+const REQUEST_TIMEOUT_MS = 1200;
+const TOTAL_BUDGET_MS = 2000;
 
 const CREDENTIALS_CACHE_KEY = 'https://cache.internal/yahoo/credentials';
 const CREDENTIALS_TTL_SECONDS = 6 * 3600;
@@ -53,7 +58,15 @@ export function serializeCookies(headers) {
   return pairs.join('; ');
 }
 
-async function yahooFetch(url, init = {}) {
+// `deadline` is a Date.now() timestamp shared by every hop of one fetchYahooQuote call. Once it
+// passes there is no time left for the fallback either, so the request is not even attempted.
+async function yahooFetch(url, deadline, init = {}) {
+  const remaining = deadline - Date.now();
+  if (remaining <= 0) {
+    console.warn('yahoo: time budget exhausted before', String(url));
+    return null;
+  }
+
   try {
     return await fetch(url, {
       ...init,
@@ -63,7 +76,7 @@ async function yahooFetch(url, init = {}) {
       // hours: a 200, well-formed, never falling through to the backup, and never changing
       // price. A quote is the one response that must not come from a cache.
       cache: 'no-store',
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      signal: AbortSignal.timeout(Math.min(remaining, REQUEST_TIMEOUT_MS)),
       headers: { 'user-agent': USER_AGENT, ...(init.headers ?? {}) },
     });
   } catch (err) {
@@ -81,11 +94,11 @@ async function errorBody(res) {
   }
 }
 
-async function fetchCookie() {
+async function fetchCookie(deadline) {
   for (const url of COOKIE_URLS) {
     // `manual` keeps the cookie-setting response itself in hand; following the redirect
     // would hand back the destination's headers instead.
-    const res = await yahooFetch(url, { redirect: 'manual' });
+    const res = await yahooFetch(url, deadline, { redirect: 'manual' });
     if (!res) continue;
     const cookie = serializeCookies(res.headers);
     if (cookie) return cookie;
@@ -94,8 +107,10 @@ async function fetchCookie() {
   return null;
 }
 
-async function fetchCrumb(cookie) {
-  const res = await yahooFetch(CRUMB_URL, { headers: { cookie, accept: 'text/plain' } });
+async function fetchCrumb(cookie, deadline) {
+  const res = await yahooFetch(CRUMB_URL, deadline, {
+    headers: { cookie, accept: 'text/plain' },
+  });
   if (!res) return null;
 
   if (!res.ok) {
@@ -138,15 +153,15 @@ async function cacheCredentials(credentials) {
 
 // `force` is the 401/403 path: the cached pair was accepted when it was written and has
 // since stopped working, so the cache must be bypassed rather than read again.
-async function getCredentials(force = false) {
+async function getCredentials(deadline, force = false) {
   if (!force) {
     const held = await readCachedCredentials();
     if (held?.cookie && held?.crumb) return held;
   }
 
-  const cookie = await fetchCookie();
+  const cookie = await fetchCookie(deadline);
   if (!cookie) return null;
-  const crumb = await fetchCrumb(cookie);
+  const crumb = await fetchCrumb(cookie, deadline);
   if (!crumb) return null;
 
   const fresh = { cookie, crumb };
@@ -156,12 +171,12 @@ async function getCredentials(force = false) {
 
 // One quote request. Returns the row on success, 'stale' when the credentials were
 // rejected, and null for every other failure.
-async function quoteRequest(symbol, credentials) {
+async function quoteRequest(symbol, credentials, deadline) {
   const url = new URL(QUOTE_URL);
   url.searchParams.set('symbols', symbol);
   url.searchParams.set('crumb', credentials.crumb);
 
-  const res = await yahooFetch(url, {
+  const res = await yahooFetch(url, deadline, {
     headers: { accept: 'application/json', cookie: credentials.cookie },
   });
   if (!res) return null;
@@ -189,15 +204,18 @@ async function quoteRequest(symbol, credentials) {
 // The latest quote for `symbol` in the shape features/btgo.js formats, or null if Yahoo
 // could not answer. Never throws: a null here means "ask the backup".
 export async function fetchYahooQuote(symbol) {
-  let credentials = await getCredentials();
+  const deadline = Date.now() + TOTAL_BUDGET_MS;
+
+  let credentials = await getCredentials(deadline);
   if (!credentials) return null;
 
-  let row = await quoteRequest(symbol, credentials);
+  let row = await quoteRequest(symbol, credentials, deadline);
   if (row === 'stale') {
     // One retry, and only after a successful re-handshake. If the second attempt is
     // rejected too, the problem is not the credentials and Twelve Data takes the request.
-    credentials = await getCredentials(true);
-    row = credentials ? await quoteRequest(symbol, credentials) : null;
+    // The retry draws on the same budget, so it only happens if there is time left for it.
+    credentials = await getCredentials(deadline, true);
+    row = credentials ? await quoteRequest(symbol, credentials, deadline) : null;
   }
   if (!row || row === 'stale') return null;
 
@@ -211,12 +229,18 @@ function toQuote(symbol, row) {
   const price = Number(row.regularMarketPrice);
   if (!Number.isFinite(price) || price === 0) return null;
 
+  // Standing in the current price for a missing previous close would render a real-looking
+  // "■ +0.00 (0.00%)" and a grey bar — a fabricated flat day, indistinguishable from a genuine
+  // one. Thin tickers are exactly where Yahoo omits this field, so treat it as a miss and let
+  // Twelve Data answer instead; that feed throws on a missing previous_close rather than
+  // inventing one.
   const prevClose = Number(row.regularMarketPreviousClose);
+  if (!Number.isFinite(prevClose) || prevClose === 0) return null;
 
   return {
     symbol: row.symbol?.toUpperCase() ?? symbol.toUpperCase(),
     price,
-    prevClose: Number.isFinite(prevClose) && prevClose !== 0 ? prevClose : price,
+    prevClose,
     ts: Number.isFinite(row.regularMarketTime) ? row.regularMarketTime : Math.floor(Date.now() / 1000),
     exchange: row.fullExchangeName ?? row.exchange ?? null,
     // marketState is REGULAR / PRE / POST / CLOSED — only the first is the open session.

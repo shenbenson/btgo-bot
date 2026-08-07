@@ -9,6 +9,13 @@
   Finance, which needs no key; Twelve Data only serves requests Yahoo could not answer. Skipping it
   means a Yahoo outage takes `/btgo` down with it.
 
+## Bot permissions
+
+All output is Discord embeds, so the bot needs **Embed Links** in both the BTGO and LeetCode
+channels on top of **Send Messages** / **Create Public Threads**. Without it Discord rejects the
+post with a 403 — for `/btgo` that surfaces as an error reply, but the 4:05 PM close report runs
+from cron and only logs, so it would just silently stop appearing.
+
 ## 1. Set secrets
 
 ```bash

@@ -72,9 +72,11 @@ is automatically routed (via `commandMap`) and registered (via `registerAllComma
 - **Yahoo's crumb handshake.** `/v7/finance/quote` needs a session cookie plus a matching `crumb`
   token — two extra requests, so the pair is cached in `caches.default` for 6h. A 401/403 means the
   pair went stale: re-handshake once, retry once, then give up to the backup. There is deliberately
-  no retry on other failures (Workers egress from shared IPs; retrying into a 429 makes it worse),
-  and every Yahoo request is bounded by `REQUEST_TIMEOUT_MS` to leave room inside Discord's 3s
-  window for the fallback.
+  no retry on other failures (Workers egress from shared IPs; retrying into a 429 makes it worse).
+  Because one quote can cost four sequential requests, a per-request timeout is not enough on its
+  own: `fetchYahooQuote` sets a `TOTAL_BUDGET_MS` deadline once and threads it through every hop,
+  each of which gets the smaller of what is left and `REQUEST_TIMEOUT_MS`. That is what keeps room
+  inside Discord's 3s window for the Twelve Data fallback.
 - **Quote caching.** `getQuote` caches the normalized quote in `caches.default` for 30s, above both
   feeds — so a burst of `/btgo` calls costs one upstream request, and a cached Yahoo quote does not
   send the next caller to the metered backup.
@@ -89,7 +91,13 @@ is automatically routed (via `commandMap`) and registered (via `registerAllComma
   the only styling Discord gives us, so it carries meaning rather than branding: `lib/colors.js`
   maps a day's percent change to green/red and a LeetCode difficulty to green/amber/red. Moves under
   `FLAT_BAND_PCT` (0.1%) are grey — a bar that flickers on rounding noise teaches people to ignore
-  it. Colour is never the only carrier: the ▲/▼ arrow and the difficulty word always say it too.
+  it. Colour is never the only carrier: the ▲/▼ arrow and the difficulty word always say it too —
+  the arrow shares the bar's flat band via `isFlatMove()` so the two cannot contradict each other.
+  Unattended channel posts (the EOD close report, the LeetCode thread) ship a plain `content` line
+  alongside the embed, because mobile push notifications and the channel-list preview render
+  `content` and ignore embeds — embed-only would arrive as an empty ping. Slash-command replies
+  skip it; the reader is already looking at them. Posting embeds needs the **Embed Links**
+  permission, which plain content did not.
   Embed `timestamp` is the *quote* time, not the render time, and Discord localizes it per reader.
 - **`discordApi` helper** (`lib/discord.js`) wraps the Discord REST v10 API, injects the bot-token auth
   header, throws on non-2xx, and returns `null` for 204s. Note `registerAllCommands` calls `fetch`

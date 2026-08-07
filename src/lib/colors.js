@@ -27,10 +27,17 @@ export const Palette = {
 // people to stop reading it.
 const FLAT_BAND_PCT = 0.1;
 
+// True when a move is too small to call. Exported so the text carriers (the ▲/▼ arrow) use the
+// same threshold as the bar — a green arrow beside a grey bar is worse than either alone, and
+// the arrow is the signal a colour-blind reader is left with.
+export function isFlatMove(changePct) {
+  if (changePct == null || !Number.isFinite(changePct)) return true;
+  return Math.abs(changePct) < FLAT_BAND_PCT;
+}
+
 // The bar for a day change in percent. Unpriced reads as flat, not as a loss.
 export function moveColor(changePct) {
-  if (changePct == null || !Number.isFinite(changePct)) return Palette.flat;
-  if (Math.abs(changePct) < FLAT_BAND_PCT) return Palette.flat;
+  if (isFlatMove(changePct)) return Palette.flat;
   return changePct > 0 ? Palette.gain : Palette.loss;
 }
 

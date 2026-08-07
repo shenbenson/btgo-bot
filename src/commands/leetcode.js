@@ -1,7 +1,7 @@
 import {
   getDailyChallenge,
   buildThreadName,
-  buildChallengeEmbed,
+  buildChallengeMessage,
   createChallengeThread,
   threadExistsForDate,
 } from '../features/leetcode.js';
@@ -26,7 +26,7 @@ export const leetcodeCommand = {
         env,
         env.DISCORD_LEETCODE_CHANNEL_ID,
         buildThreadName(challenge),
-        { embeds: [buildChallengeEmbed(challenge)] },
+        buildChallengeMessage(challenge),
       );
 
       return {

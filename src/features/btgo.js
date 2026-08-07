@@ -1,11 +1,14 @@
 import { discordApi } from '../lib/discord.js';
-import { moveColor } from '../lib/colors.js';
+import { moveColor, isFlatMove } from '../lib/colors.js';
 import { fetchYahooQuote } from './yahoo.js';
 import { fetchTwelveDataQuote } from './twelvedata.js';
 
 const SYMBOL = 'BTGO';
 
-const QUOTE_CACHE_KEY = `https://cache.internal/quote/${SYMBOL}`;
+// Versioned: the cached payload changed shape when the two feeds were normalized (`close` /
+// `previous_close` became `price` / `prevClose`). Reusing the old key would let a freshly
+// deployed worker read a 30s-old entry written by the previous one and crash the formatter.
+const QUOTE_CACHE_KEY = `https://cache.internal/quote/v2/${SYMBOL}`;
 const QUOTE_TTL_SECONDS = 30;
 
 const SOURCE_LABELS = {
@@ -36,7 +39,7 @@ export async function getQuote(env) {
     quote = await fetchTwelveDataQuote(SYMBOL, env);
   }
 
-  await cacheQuote(quote);
+  cacheQuote(quote);
   return quote;
 }
 
@@ -44,20 +47,26 @@ async function readCachedQuote() {
   const hit = await caches.default.match(new Request(QUOTE_CACHE_KEY));
   if (!hit) return null;
   try {
-    return await hit.json();
+    const quote = await hit.json();
+    // A cache entry is untrusted input: the formatters call .toFixed() on both numbers, so an
+    // entry of the wrong shape would throw rather than simply being wrong. Treat it as a miss.
+    if (!Number.isFinite(quote?.price) || !Number.isFinite(quote?.prevClose)) return null;
+    return quote;
   } catch {
     return null;
   }
 }
 
-async function cacheQuote(quote) {
+// Deliberately not awaited by the caller: nothing downstream needs the write to land, and
+// /btgo is already spending its 3s budget on the upstream fetch.
+function cacheQuote(quote) {
   const body = new Response(JSON.stringify(quote), {
     headers: {
       'Content-Type': 'application/json',
       'Cache-Control': `public, max-age=${QUOTE_TTL_SECONDS}`,
     },
   });
-  await caches.default.put(new Request(QUOTE_CACHE_KEY), body).catch(() => {});
+  return caches.default.put(new Request(QUOTE_CACHE_KEY), body).catch(() => {});
 }
 
 // The /btgo reply. `timestamp` is the quote time, not the render time — Discord renders it
@@ -72,7 +81,7 @@ export function buildQuoteEmbed(quote) {
 
   return {
     title: quote.name ? `${SYMBOL} · ${quote.name}` : SYMBOL,
-    url: `https://finance.yahoo.com/quote/${encodeURIComponent(SYMBOL)}`,
+    ...quoteLink(quote),
     color: moveColor(pct),
     fields: [
       { name: 'Price', value: `**$${price.toFixed(2)}**`, inline: true },
@@ -100,7 +109,7 @@ export function buildCloseEmbed(quote) {
 
   return {
     title: `📈 ${SYMBOL} Daily Close — ${today}`,
-    url: `https://finance.yahoo.com/quote/${encodeURIComponent(SYMBOL)}`,
+    ...quoteLink(quote),
     color: moveColor(pct),
     fields: [
       { name: 'Close', value: `**$${close.toFixed(2)}**`, inline: true },
@@ -112,11 +121,24 @@ export function buildCloseEmbed(quote) {
   };
 }
 
+// Unlike the /btgo reply — which lands in front of someone who just asked for it — this is an
+// unattended channel post, so it carries a `content` line as well as the embed: mobile push
+// notifications and the channel-list preview render `content` and ignore embeds entirely, and an
+// embed-only close report would arrive as an empty ping.
+export function buildClosePost(quote) {
+  const delta = quote.price - quote.prevClose;
+  const pct = quote.prevClose === 0 ? 0 : (delta / quote.prevClose) * 100;
+  return {
+    content: `📈 **${SYMBOL}** closed at **$${quote.price.toFixed(2)}** — ${changeText(delta, pct)}`,
+    embeds: [buildCloseEmbed(quote)],
+  };
+}
+
 export async function postDailyUpdate(env) {
   const quote = await getQuote(env);
   await discordApi(
     `/channels/${env.DISCORD_BTGO_CHANNEL_ID}/messages`,
-    { method: 'POST', body: JSON.stringify({ embeds: [buildCloseEmbed(quote)] }) },
+    { method: 'POST', body: JSON.stringify(buildClosePost(quote)) },
     env.DISCORD_BOT_TOKEN,
   );
 }
@@ -139,6 +161,15 @@ export function shouldRunEod(date) {
   );
 }
 
+// The title link, as `{ url }` to be spread into an embed — or nothing at all. Yahoo is the only
+// feed here with a public quote page, and linking to it after Twelve Data served the price is a
+// claim the footer contradicts: if Yahoo did not answer because it does not carry the symbol,
+// that page is a 404. No link is better than a wrong one.
+function quoteLink(quote) {
+  if (quote.source !== 'yahoo') return {};
+  return { url: `https://finance.yahoo.com/quote/${encodeURIComponent(SYMBOL)}` };
+}
+
 // Which feed served the price. Worth showing: the two disagree on freshness and on how much
 // detail they carry, so "why does this look different today" has a visible answer.
 function sourceLabel(quote) {
@@ -148,8 +179,9 @@ function sourceLabel(quote) {
 
 // The arrow repeats what the accent bar says, on purpose: the bar is colour alone, and this
 // is the same fact in a form that survives a colour-blind reader and a greyscale screenshot.
+// It is gated on the same flat band as the bar, so the two can never disagree.
 function changeText(delta, pct) {
-  const arrow = delta > 0 ? '▲' : delta < 0 ? '▼' : '■';
+  const arrow = isFlatMove(pct) ? '■' : pct > 0 ? '▲' : '▼';
   return `${arrow} **${signed(delta)}** (${signed(pct)}%)`;
 }
 
