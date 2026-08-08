@@ -2,8 +2,18 @@ name = "btgo-bot"
 main = "src/index.js"
 compatibility_date = "2025-01-01"
 
-# EOD cron runs at 20:00 and 21:00 UTC to cover EDT (UTC-4) and EST (UTC-5).
-# shouldRunEod() checks the NY wall-clock time and only fires at exactly 4 PM ET.
-# LeetCode daily challenge resets at midnight UTC.
+# One trigger, three fires a day: 00:05 UTC for the LeetCode reset, and 20:05 + 21:05 UTC to
+# cover 4 PM ET in both EDT (UTC-4) and EST (UTC-5). The cron does no gating beyond the hour —
+# handlers/scheduled.js decides what each fire is for, via shouldRunEod() (which re-checks the
+# NY wall clock and the weekday) and isMidnightUtc(). Keep it that way: the weekday filter that
+# used to live in the cron expression is redundant with shouldRunEod, and two copies of the same
+# rule in two languages is how they drift apart.
 [triggers]
-crons = ["5 20,21 * * 1-5", "5 0 * * *"]
+crons = ["5 0,20,21 * * *"]
+
+# Without this, console.error() in a cron goes nowhere: a failed post looks identical to a
+# successful one in analytics, because scheduled.js catches its own errors and the invocation
+# still reports success. This is the only record of why an unattended post did not happen.
+[observability]
+enabled = true
+head_sampling_rate = 1

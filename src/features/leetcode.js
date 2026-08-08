@@ -44,13 +44,17 @@ export function buildThreadName(challenge) {
   return base.length > 100 ? base.slice(0, 97) + '…' : base;
 }
 
+function difficultyEmoji(difficulty) {
+  return { Easy: '🟢', Medium: '🟡', Hard: '🔴' }[difficulty] ?? '⚪';
+}
+
 // The accent bar carries the difficulty, so the emoji is kept alongside the word rather than
 // standing in for it — the bar is unreadable to a colour-blind reader on its own.
 export function buildChallengeEmbed(challenge) {
   const { question, link, date } = challenge;
   // `Number(null)` is 0, which would print a real-looking 0.0% for a missing rate.
   const acRate = question.acRate == null ? NaN : Number(question.acRate);
-  const diffEmoji = { Easy: '🟢', Medium: '🟡', Hard: '🔴' }[question.difficulty] ?? '⚪';
+  const diffEmoji = difficultyEmoji(question.difficulty);
 
   return {
     author: { name: `📅 LeetCode Daily — ${date}` },
@@ -75,13 +79,15 @@ export function buildChallengeEmbed(challenge) {
 
 // The full message payload. The embed carries the detail, but `content` is not redundant: mobile
 // push notifications and the channel-list preview render `content` and ignore embeds, so an
-// embed-only post arrives as an empty ping. The URL lives here too, where it stays copy-pasteable
-// and searchable in-channel — in angle brackets so Discord does not stack a link preview under
-// the embed.
+// embed-only post arrives as an empty ping. It stays short because the thread *name* already
+// spells out the date, number and title everywhere `content` would be previewed — repeating them
+// here just prints the same line twice. So it carries only what the name omits: the difficulty,
+// and the URL, which stays copy-pasteable and searchable in-channel — in angle brackets so
+// Discord does not stack a link preview under the embed.
 export function buildChallengeMessage(challenge) {
-  const { question, link, date } = challenge;
+  const { question, link } = challenge;
   return {
-    content: `📅 LeetCode Daily — ${date} · ${question.frontendQuestionId}. ${question.title} (${question.difficulty})\n<https://leetcode.com${link}>`,
+    content: `${difficultyEmoji(question.difficulty)} **${question.difficulty}** · <https://leetcode.com${link}>`,
     embeds: [buildChallengeEmbed(challenge)],
   };
 }

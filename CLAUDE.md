@@ -56,10 +56,18 @@ is automatically routed (via `commandMap`) and registered (via `registerAllComma
 
 ## Non-obvious details
 
-- **Cron / timezone gating.** `wrangler.toml` fires the EOD cron at *both* 20:00 and 21:00 UTC because
-  4 PM ET shifts between EDT and EST. `shouldRunEod()` in `features/btgo.js` re-checks the actual
-  New-York wall-clock time and only acts at exactly 16:05 ET, so only one of the two fires does work.
-  When changing cron behavior, the cron expression and the in-code time guard must stay consistent.
+- **Cron / timezone gating.** There is one cron — `5 0,20,21 * * *` — and it is deliberately dumber
+  than the schedule it serves. It fires three times a day and `handlers/scheduled.js` decides what
+  each fire is for: `isMidnightUtc()` claims 00:05 for LeetCode, and `shouldRunEod()` in
+  `features/btgo.js` re-checks the New-York wall clock and only acts at exactly 16:05 ET on a
+  weekday, so exactly one of 20:05/21:05 does work depending on EDT vs EST. Both hours are listed
+  because 4 PM ET moves between them. Put schedule *rules* in the guards, not the cron expression —
+  the weekday filter previously lived in both places, and a rule spelled twice is a rule that drifts.
+- **Silent cron failures.** `scheduled.js` catches each task's error itself so one failed post cannot
+  take down the other, which means a failure still reports the invocation as a *success* with zero
+  errors in Workers analytics — the console log is the only trace. `[observability]` in
+  `wrangler.toml` is what retains it; with it off, an unattended post that never happened is
+  indistinguishable from one that did.
 - **Discord's 3-second rule.** `handle()` runs synchronously within the interaction response, so any
   work it does must finish in ~3s or Discord shows a failure. For cron work, `scheduled.js` uses
   `ctx.waitUntil(Promise.all(tasks))` so posts continue after the handler returns.
@@ -95,9 +103,11 @@ is automatically routed (via `commandMap`) and registered (via `registerAllComma
   the arrow shares the bar's flat band via `isFlatMove()` so the two cannot contradict each other.
   Unattended channel posts (the EOD close report, the LeetCode thread) ship a plain `content` line
   alongside the embed, because mobile push notifications and the channel-list preview render
-  `content` and ignore embeds — embed-only would arrive as an empty ping. Slash-command replies
-  skip it; the reader is already looking at them. Posting embeds needs the **Embed Links**
-  permission, which plain content did not.
+  `content` and ignore embeds — embed-only would arrive as an empty ping. That line must not
+  restate what is already visible next to it: the LeetCode post is a *thread*, so its name already
+  carries the date, number and title in every place `content` previews, and `content` is trimmed to
+  the difficulty plus the URL. Slash-command replies skip it; the reader is already looking at
+  them. Posting embeds needs the **Embed Links** permission, which plain content did not.
   Embed `timestamp` is the *quote* time, not the render time, and Discord localizes it per reader.
 - **`discordApi` helper** (`lib/discord.js`) wraps the Discord REST v10 API, injects the bot-token auth
   header, throws on non-2xx, and returns `null` for 204s. Note `registerAllCommands` calls `fetch`
